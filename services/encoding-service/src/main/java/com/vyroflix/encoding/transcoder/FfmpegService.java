@@ -25,6 +25,9 @@ import java.util.concurrent.TimeUnit;
 public class FfmpegService {
 
     private static final int LOG_TAIL_CHARS = 2000;
+    private static final long KILL_GRACE_SECONDS = 10;
+    private static final int DELETE_ATTEMPTS = 20;
+    private static final long DELETE_RETRY_DELAY_MS = 50;
 
     @Value("${vyroflix.encoding.ffmpeg-path:ffmpeg}")
     private String ffmpegPath;
@@ -147,11 +150,12 @@ public class FfmpegService {
             try {
                 finished = process.waitFor(timeout, unit);
             } catch (InterruptedException e) {
-                process.destroyForcibly();
+                killAndAwait(process);
+                Thread.interrupted(); // the InterruptedException below reports it; do not also leave the flag set
                 throw e;
             }
             if (!finished) {
-                process.destroyForcibly().waitFor(10, TimeUnit.SECONDS);
+                killAndAwait(process);
                 throw new IOException("FFmpeg transcoding timed out after " + timeout + " " + unit
                         + ". Last output: " + tail(logFile));
             }
@@ -161,7 +165,65 @@ public class FfmpegService {
                         + ". Last output: " + tail(logFile));
             }
         } finally {
-            Files.deleteIfExists(logFile);
+            deleteQuietly(logFile);
+        }
+    }
+
+    /**
+     * Waits for the kill to take effect: Windows refuses to delete a file a live process still has open.
+     * Runs to completion even if the thread is interrupted (on Windows {@code Process.waitFor} can leave the
+     * interrupt flag set after throwing, which would make a naive wait return immediately), then restores it.
+     */
+    private static void killAndAwait(Process process) {
+        boolean interrupted = Thread.interrupted();
+        process.destroyForcibly();
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(KILL_GRACE_SECONDS);
+        long remaining;
+        while ((remaining = deadline - System.nanoTime()) > 0) {
+            try {
+                if (process.waitFor(remaining, TimeUnit.NANOSECONDS)) {
+                    break;
+                }
+            } catch (InterruptedException e) {
+                interrupted = true;
+                Thread.interrupted();
+            }
+        }
+        if (interrupted) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /**
+     * Cleanup must never replace the real failure (timeout, bad exit code, interrupt) with a delete error.
+     * Windows can keep the file locked for a few milliseconds after the process has exited, so retry briefly
+     * before leaving it to be removed on JVM exit.
+     */
+    private static void deleteQuietly(Path file) {
+        boolean interrupted = Thread.interrupted();
+        try {
+            for (int attempt = 1; ; attempt++) {
+                try {
+                    Files.deleteIfExists(file);
+                    return;
+                } catch (IOException e) {
+                    if (attempt == DELETE_ATTEMPTS) {
+                        log.warn("Could not delete FFmpeg log [{}]; it will be removed on JVM exit: {}",
+                                file, e.getMessage());
+                        file.toFile().deleteOnExit();
+                        return;
+                    }
+                    try {
+                        TimeUnit.MILLISECONDS.sleep(DELETE_RETRY_DELAY_MS);
+                    } catch (InterruptedException ie) {
+                        interrupted = true;
+                    }
+                }
+            }
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
         }
     }
 
