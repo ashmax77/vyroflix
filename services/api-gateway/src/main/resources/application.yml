@@ -71,12 +71,12 @@ spring:
           predicates:
             - Path=/api/v1/recommendations/**
 
-  # Security — Supabase JWKS token validation
+vyroflix:
+  # Supabase JWT validation: signature (JWKS), issuer and audience
   security:
-    oauth2:
-      resourceserver:
-        jwt:
-          jwk-set-uri: ${SUPABASE_JWKS_URI:${SUPABASE_URL:https://placeholder.supabase.co}/auth/v1/.well-known/jwks.json}
+    jwks-uri: ${SUPABASE_JWKS_URI:${SUPABASE_URL:https://placeholder.supabase.co}/auth/v1/.well-known/jwks.json}
+    issuer: ${SUPABASE_JWT_ISSUER:${SUPABASE_URL:https://placeholder.supabase.co}/auth/v1}
+    audience: authenticated
 
 management:
   endpoints:
