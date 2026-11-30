@@ -24,6 +24,8 @@ import java.util.concurrent.TimeUnit;
 @Service
 public class FfmpegService {
 
+    private static final int LOG_TAIL_CHARS = 2000;
+
     @Value("${vyroflix.encoding.ffmpeg-path:ffmpeg}")
     private String ffmpegPath;
 
@@ -123,21 +125,49 @@ public class FfmpegService {
                 outputDir.resolve("stream_%v.m3u8").toAbsolutePath().toString()
         ));
 
-        ProcessBuilder pb = new ProcessBuilder(command);
-        pb.redirectErrorStream(true);
-        Process process = pb.start();
-
-        boolean finished = process.waitFor(timeoutMinutes, TimeUnit.MINUTES);
-        if (!finished) {
-            process.destroyForcibly();
-            throw new IOException("FFmpeg transcoding timed out after " + timeoutMinutes + " minutes");
-        }
-
-        if (process.exitValue() != 0) {
-            throw new IOException("FFmpeg exited with non-zero status code: " + process.exitValue());
-        }
+        runProcess(command, timeoutMinutes, TimeUnit.MINUTES);
 
         log.info("FFmpeg transcoding completed successfully for [{}]", inputFile);
+    }
+
+    /**
+     * Runs FFmpeg with its console output sent to a temporary log file. FFmpeg writes progress continuously;
+     * an unread pipe fills up and blocks it until the timeout. The log lives outside the HLS output directory
+     * so it is never uploaded.
+     */
+    static void runProcess(List<String> command, long timeout, TimeUnit unit) throws IOException, InterruptedException {
+        Path logFile = Files.createTempFile("vyroflix-ffmpeg-", ".log");
+        try {
+            Process process = new ProcessBuilder(command)
+                    .redirectErrorStream(true)
+                    .redirectOutput(logFile.toFile())
+                    .start();
+
+            boolean finished;
+            try {
+                finished = process.waitFor(timeout, unit);
+            } catch (InterruptedException e) {
+                process.destroyForcibly();
+                throw e;
+            }
+            if (!finished) {
+                process.destroyForcibly().waitFor(10, TimeUnit.SECONDS);
+                throw new IOException("FFmpeg transcoding timed out after " + timeout + " " + unit
+                        + ". Last output: " + tail(logFile));
+            }
+
+            if (process.exitValue() != 0) {
+                throw new IOException("FFmpeg exited with non-zero status code: " + process.exitValue()
+                        + ". Last output: " + tail(logFile));
+            }
+        } finally {
+            Files.deleteIfExists(logFile);
+        }
+    }
+
+    private static String tail(Path logFile) throws IOException {
+        String output = Files.readString(logFile, StandardCharsets.UTF_8).strip();
+        return output.length() <= LOG_TAIL_CHARS ? output : output.substring(output.length() - LOG_TAIL_CHARS);
     }
 
     private void generateSyntheticHlsPackage(Path outputDir, List<RenditionMetadata> renditions) throws IOException {
