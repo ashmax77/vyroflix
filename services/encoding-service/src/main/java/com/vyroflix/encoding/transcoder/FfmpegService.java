@@ -7,6 +7,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.io.IOException;
+import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -23,6 +24,11 @@ import java.util.concurrent.TimeUnit;
 @Slf4j
 @Service
 public class FfmpegService {
+
+    private static final int LOG_TAIL_BYTES = 2000;
+    private static final long KILL_GRACE_SECONDS = 10;
+    private static final int DELETE_ATTEMPTS = 20;
+    private static final long DELETE_RETRY_DELAY_MS = 50;
 
     @Value("${vyroflix.encoding.ffmpeg-path:ffmpeg}")
     private String ffmpegPath;
@@ -123,21 +129,119 @@ public class FfmpegService {
                 outputDir.resolve("stream_%v.m3u8").toAbsolutePath().toString()
         ));
 
-        ProcessBuilder pb = new ProcessBuilder(command);
-        pb.redirectErrorStream(true);
-        Process process = pb.start();
-
-        boolean finished = process.waitFor(timeoutMinutes, TimeUnit.MINUTES);
-        if (!finished) {
-            process.destroyForcibly();
-            throw new IOException("FFmpeg transcoding timed out after " + timeoutMinutes + " minutes");
-        }
-
-        if (process.exitValue() != 0) {
-            throw new IOException("FFmpeg exited with non-zero status code: " + process.exitValue());
-        }
+        runProcess(command, timeoutMinutes, TimeUnit.MINUTES);
 
         log.info("FFmpeg transcoding completed successfully for [{}]", inputFile);
+    }
+
+    /**
+     * Runs FFmpeg with its console output sent to a temporary log file. FFmpeg writes progress continuously;
+     * an unread pipe fills up and blocks it until the timeout. The log lives outside the HLS output directory
+     * so it is never uploaded.
+     */
+    static void runProcess(List<String> command, long timeout, TimeUnit unit) throws IOException, InterruptedException {
+        Path logFile = Files.createTempFile("vyroflix-ffmpeg-", ".log");
+        try {
+            Process process = new ProcessBuilder(command)
+                    .redirectErrorStream(true)
+                    .redirectOutput(logFile.toFile())
+                    .start();
+
+            boolean finished;
+            try {
+                finished = process.waitFor(timeout, unit);
+            } catch (InterruptedException e) {
+                killAndAwait(process);
+                Thread.interrupted(); // the InterruptedException below reports it; do not also leave the flag set
+                throw e;
+            }
+            if (!finished) {
+                killAndAwait(process);
+                throw new IOException("FFmpeg transcoding timed out after " + timeout + " " + unit
+                        + ". Last output: " + tail(logFile));
+            }
+
+            if (process.exitValue() != 0) {
+                throw new IOException("FFmpeg exited with non-zero status code: " + process.exitValue()
+                        + ". Last output: " + tail(logFile));
+            }
+        } finally {
+            deleteQuietly(logFile);
+        }
+    }
+
+    /**
+     * Waits for the kill to take effect: Windows refuses to delete a file a live process still has open.
+     * Runs to completion even if the thread is interrupted (on Windows {@code Process.waitFor} can leave the
+     * interrupt flag set after throwing, which would make a naive wait return immediately), then restores it.
+     */
+    private static void killAndAwait(Process process) {
+        boolean interrupted = Thread.interrupted();
+        process.destroyForcibly();
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(KILL_GRACE_SECONDS);
+        long remaining;
+        while ((remaining = deadline - System.nanoTime()) > 0) {
+            try {
+                if (process.waitFor(remaining, TimeUnit.NANOSECONDS)) {
+                    break;
+                }
+            } catch (InterruptedException e) {
+                interrupted = true;
+                Thread.interrupted();
+            }
+        }
+        if (interrupted) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /**
+     * Cleanup must never replace the real failure (timeout, bad exit code, interrupt) with a delete error.
+     * Windows can keep the file locked for a few milliseconds after the process has exited, so retry briefly
+     * before leaving it to be removed on JVM exit.
+     */
+    private static void deleteQuietly(Path file) {
+        boolean interrupted = Thread.interrupted();
+        try {
+            for (int attempt = 1; ; attempt++) {
+                try {
+                    Files.deleteIfExists(file);
+                    return;
+                } catch (IOException e) {
+                    if (attempt == DELETE_ATTEMPTS) {
+                        log.warn("Could not delete FFmpeg log [{}]; it will be removed on JVM exit: {}",
+                                file, e.getMessage());
+                        file.toFile().deleteOnExit();
+                        return;
+                    }
+                    try {
+                        TimeUnit.MILLISECONDS.sleep(DELETE_RETRY_DELAY_MS);
+                    } catch (InterruptedException ie) {
+                        interrupted = true;
+                    }
+                }
+            }
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    /**
+     * Last part of the log, for error messages. Best effort: it only adds context, so it reads just the end of
+     * the file (FFmpeg logs can be large), decodes leniently (output may not be valid UTF-8) and never throws,
+     * so it cannot replace the real failure it is describing.
+     */
+    private static String tail(Path logFile) {
+        try (RandomAccessFile file = new RandomAccessFile(logFile.toFile(), "r")) {
+            byte[] bytes = new byte[(int) Math.min(file.length(), LOG_TAIL_BYTES)];
+            file.seek(file.length() - bytes.length);
+            file.readFully(bytes);
+            return new String(bytes, StandardCharsets.UTF_8).strip();
+        } catch (IOException | RuntimeException e) {
+            return "(FFmpeg output unavailable: " + e.getClass().getSimpleName() + ")";
+        }
     }
 
     private void generateSyntheticHlsPackage(Path outputDir, List<RenditionMetadata> renditions) throws IOException {

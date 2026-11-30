@@ -29,6 +29,11 @@ spring:
     default-schema: content
     baseline-on-migrate: true
 
+vyroflix:
+  security:
+    jwks-uri: ${SUPABASE_JWKS_URI:${SUPABASE_URL:https://placeholder.supabase.co}/auth/v1/.well-known/jwks.json}
+    issuer: ${SUPABASE_JWT_ISSUER:${SUPABASE_URL:https://placeholder.supabase.co}/auth/v1}
+
 management:
   endpoints:
     web:

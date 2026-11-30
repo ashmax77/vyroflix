@@ -24,7 +24,9 @@ import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.security.oauth2.jose.jws.SignatureAlgorithm;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 import org.springframework.security.web.AuthenticationEntryPoint;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.access.AccessDeniedHandler;
@@ -70,6 +72,19 @@ public class JwtSecurityConfig {
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
         source.registerCorsConfiguration("/**", configuration);
         return source;
+    }
+
+    @Bean
+    @ConditionalOnMissingBean(JwtDecoder.class)
+    @ConditionalOnProperty(prefix = "vyroflix.security", name = "jwks-uri")
+    public JwtDecoder jwtDecoder(SecurityProperties properties) {
+        // Supabase asymmetric signing keys are ES256 (current default) or RS256; Nimbus trusts only RS256 unless told.
+        NimbusJwtDecoder decoder = NimbusJwtDecoder.withJwkSetUri(properties.getJwksUri())
+                .jwsAlgorithm(SignatureAlgorithm.ES256)
+                .jwsAlgorithm(SignatureAlgorithm.RS256)
+                .build();
+        decoder.setJwtValidator(SupabaseJwtValidators.create(properties.getIssuer(), properties.getAudience()));
+        return decoder;
     }
 
     @Bean
@@ -140,6 +155,9 @@ public class JwtSecurityConfig {
                     .jwt(jwt -> jwt.jwtAuthenticationConverter(converter))
                     .authenticationEntryPoint(authenticationEntryPoint)
                     .accessDeniedHandler(accessDeniedHandler));
+        } else {
+            log.warn("No JwtDecoder configured (set vyroflix.security.jwks-uri and issuer); "
+                    + "every authenticated endpoint will answer 401");
         }
 
         http.exceptionHandling(ex -> ex

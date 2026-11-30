@@ -50,6 +50,9 @@ pnpm-debug.log*
 .settings/
 bin/
 
+# Cursor
+.cursor/
+
 # ---------- OS ----------
 .DS_Store
 Thumbs.db

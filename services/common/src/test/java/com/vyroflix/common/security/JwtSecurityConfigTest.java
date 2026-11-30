@@ -10,6 +10,7 @@ import org.springframework.boot.autoconfigure.web.servlet.WebMvcAutoConfiguratio
 import org.springframework.boot.test.context.runner.WebApplicationContextRunner;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationFilter;
 import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.util.ServletRequestPathUtils;
@@ -53,6 +54,28 @@ class JwtSecurityConfigTest {
                     assertThat(context).hasSingleBean(SecurityFilterChain.class);
                     assertThat(context).hasSingleBean(JwtDecoder.class);
                 });
+    }
+
+    @Test
+    @DisplayName("Builds a JWT decoder from vyroflix.security properties and enables bearer authentication")
+    void jwtDecoderCreatedFromSecurityProperties() {
+        contextRunner
+                .withPropertyValues(
+                        "vyroflix.security.jwks-uri=https://project.supabase.co/auth/v1/.well-known/jwks.json",
+                        "vyroflix.security.issuer=https://project.supabase.co/auth/v1")
+                .run(context -> {
+                    assertThat(context).hasSingleBean(JwtDecoder.class);
+                    SecurityFilterChain chain = context.getBean(SecurityFilterChain.class);
+                    assertThat(chain.getFilters()).anyMatch(BearerTokenAuthenticationFilter.class::isInstance);
+                });
+    }
+
+    @Test
+    @DisplayName("Refuses to start when a JWKS URI is configured without an issuer")
+    void failsWhenIssuerMissing() {
+        contextRunner
+                .withPropertyValues("vyroflix.security.jwks-uri=https://project.supabase.co/auth/v1/.well-known/jwks.json")
+                .run(context -> assertThat(context).hasFailed());
     }
 
     @Test
