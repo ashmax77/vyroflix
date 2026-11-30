@@ -7,6 +7,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.io.IOException;
+import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -24,7 +25,7 @@ import java.util.concurrent.TimeUnit;
 @Service
 public class FfmpegService {
 
-    private static final int LOG_TAIL_CHARS = 2000;
+    private static final int LOG_TAIL_BYTES = 2000;
     private static final long KILL_GRACE_SECONDS = 10;
     private static final int DELETE_ATTEMPTS = 20;
     private static final long DELETE_RETRY_DELAY_MS = 50;
@@ -227,9 +228,20 @@ public class FfmpegService {
         }
     }
 
-    private static String tail(Path logFile) throws IOException {
-        String output = Files.readString(logFile, StandardCharsets.UTF_8).strip();
-        return output.length() <= LOG_TAIL_CHARS ? output : output.substring(output.length() - LOG_TAIL_CHARS);
+    /**
+     * Last part of the log, for error messages. Best effort: it only adds context, so it reads just the end of
+     * the file (FFmpeg logs can be large), decodes leniently (output may not be valid UTF-8) and never throws,
+     * so it cannot replace the real failure it is describing.
+     */
+    private static String tail(Path logFile) {
+        try (RandomAccessFile file = new RandomAccessFile(logFile.toFile(), "r")) {
+            byte[] bytes = new byte[(int) Math.min(file.length(), LOG_TAIL_BYTES)];
+            file.seek(file.length() - bytes.length);
+            file.readFully(bytes);
+            return new String(bytes, StandardCharsets.UTF_8).strip();
+        } catch (IOException | RuntimeException e) {
+            return "(FFmpeg output unavailable: " + e.getClass().getSimpleName() + ")";
+        }
     }
 
     private void generateSyntheticHlsPackage(Path outputDir, List<RenditionMetadata> renditions) throws IOException {

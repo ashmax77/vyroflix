@@ -30,6 +30,28 @@ class FfmpegServiceTest {
                 .hasMessageContaining("3");
     }
 
+    @Test
+    @DisplayName("Still reports the exit code when the output is not valid UTF-8")
+    void reportsExitCodeWhenOutputIsNotUtf8() {
+        assertThatThrownBy(() -> FfmpegService.runProcess(command(BinaryOutputProcess.class, 4), 2, TimeUnit.MINUTES))
+                .isInstanceOf(IOException.class)
+                .hasMessageContaining("status code: 4");
+    }
+
+    private static List<String> command(Class<?> main, int exitCode) {
+        String java = ProcessHandle.current().info().command().orElse("java");
+        return List.of(java, "-cp", System.getProperty("java.class.path"), main.getName(), String.valueOf(exitCode));
+    }
+
+    /** Writes bytes that are invalid UTF-8, as FFmpeg does for metadata in other encodings. */
+    public static final class BinaryOutputProcess {
+        public static void main(String[] args) {
+            System.err.write(new byte[] {'o', 'k', ' ', (byte) 0xFF, (byte) 0xFE, (byte) 0xC3, '\n'}, 0, 7);
+            System.err.flush();
+            System.exit(Integer.parseInt(args[0]));
+        }
+    }
+
     /** Runs {@link NoisyProcess} in a child JVM so the test behaves the same on Windows and Linux. */
     private static List<String> noisyCommand(int exitCode) {
         String java = ProcessHandle.current().info().command().orElse("java");
