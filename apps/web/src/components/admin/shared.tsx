@@ -44,6 +44,9 @@ export function UploadDropzone({ onDone }: { onDone?: () => void }) {
   const [drag, setDrag] = useState(false);
 
   const startUpload = async (f: File) => {
+    // #region agent log
+    fetch('http://127.0.0.1:7824/ingest/f1ea1037-464f-4f55-b76e-645f349f182c',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'d60be8'},body:JSON.stringify({sessionId:'d60be8',runId:'pre-fix',hypothesisId:'D',location:'shared.tsx:UploadDropzone.startUpload',message:'Upload started; dropzone uses timers only, no upload-intent/storage/complete calls',data:{fileSizeBytes:f.size,contentType:f.type},timestamp:Date.now()})}).catch(()=>{});
+    // #endregion
     setFile(f);
     setPhase('intent');
     await new Promise((r) => setTimeout(r, 600));
