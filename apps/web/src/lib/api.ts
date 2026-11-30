@@ -125,9 +125,6 @@ async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
         await sleep(COLD_START_BACKOFF_MS[attempt]);
         continue;
       }
-      // #region agent log
-      fetch('http://127.0.0.1:7824/ingest/f1ea1037-464f-4f55-b76e-645f349f182c',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'d60be8'},body:JSON.stringify({sessionId:'d60be8',runId:'pre-fix',hypothesisId:'A',location:'api.ts:request:network',message:'API request failed before reaching server',data:{method,path:path.split('?')[0],auth:!!opts.auth},timestamp:Date.now()})}).catch(()=>{});
-      // #endregion
       throw new ApiError(0, 'Cannot reach the server. Check your connection and try again.');
     }
 
@@ -139,9 +136,6 @@ async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
       await sleep(COLD_START_BACKOFF_MS[attempt]);
       continue;
     }
-    // #region agent log
-    fetch('http://127.0.0.1:7824/ingest/f1ea1037-464f-4f55-b76e-645f349f182c',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'d60be8'},body:JSON.stringify({sessionId:'d60be8',runId:'pre-fix',hypothesisId:'A',location:'api.ts:request:http',message:'API request returned error status',data:{method,path:path.split('?')[0],status:res.status,auth:!!opts.auth,sentToken:!!headers.Authorization},timestamp:Date.now()})}).catch(()=>{});
-    // #endregion
     throw await errorFromResponse(res);
   }
 }
@@ -228,10 +222,7 @@ export async function createPlaybackSession(
       auth: true,
       body: { contentId, targetType, deviceId: 'web-browser' },
     });
-  } catch (e) {
-    // #region agent log
-    fetch('http://127.0.0.1:7824/ingest/f1ea1037-464f-4f55-b76e-645f349f182c',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'d60be8'},body:JSON.stringify({sessionId:'d60be8',runId:'pre-fix',hypothesisId:'B',location:'api.ts:createPlaybackSession',message:'Playback session failed; substituting demo stream',data:{contentId,targetType,status:e instanceof ApiError?e.status:null},timestamp:Date.now()})}).catch(()=>{});
-    // #endregion
+  } catch {
     return {
       sessionId: `demo-session-${Date.now()}`,
       manifestUrl: 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8',

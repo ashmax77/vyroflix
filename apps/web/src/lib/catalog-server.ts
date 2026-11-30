@@ -45,19 +45,12 @@ const FALLBACK_COLLECTIONS: CollectionRail[] = [
 
 async function getPublic<T>(path: string): Promise<T> {
   if (!GATEWAY) throw new Error('Gateway URL is not configured');
-  try {
-    const res = await fetch(`${GATEWAY}/api/v1${path}`, {
-      next: { revalidate: REVALIDATE_SECONDS },
-      signal: AbortSignal.timeout(3000),
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status} for ${path}`);
-    return (await res.json()) as T;
-  } catch (e) {
-    // #region agent log
-    fetch('http://127.0.0.1:7824/ingest/f1ea1037-464f-4f55-b76e-645f349f182c',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'d60be8'},body:JSON.stringify({sessionId:'d60be8',runId:'pre-fix',hypothesisId:'C',location:'catalog-server.ts:getPublic',message:'Server-side browse fetch failed; page will use mock data',data:{path:path.split('?')[0],gatewayHost:GATEWAY.replace(/^https?:\/\//,''),error:(e as Error)?.name,detail:(e as Error)?.message?.slice(0,120)},timestamp:Date.now()})}).catch(()=>{});
-    // #endregion
-    throw e;
-  }
+  const res = await fetch(`${GATEWAY}/api/v1${path}`, {
+    next: { revalidate: REVALIDATE_SECONDS },
+    signal: AbortSignal.timeout(3000),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status} for ${path}`);
+  return (await res.json()) as T;
 }
 
 export async function getBrowseCatalog(): Promise<BrowseCatalog> {
