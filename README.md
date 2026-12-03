@@ -12,25 +12,30 @@ It is a **demo environment, not a production service**. It runs on free-tier pro
 ## What works
 
 - **Accounts:** email/password and Google sign-in through Supabase Auth. Roles (`USER`, `ADMIN`) and subscription plans (`FREE`, `BASIC`, `PREMIUM`) come only from server-controlled JWT claims.
+- **JWT validation:** the combined platform, standalone servlet services, and the API Gateway build a JWKS decoder from `vyroflix.security.jwks-uri` / `issuer` / `audience` (or the matching `SUPABASE_*` env vars). Signature, issuer, and audience are checked; ES256 and RS256 are both accepted.
 - **Catalog:** movies and series with seasons and episodes, genres, cast and crew, collections, and publication states. Publishing requires encoded media.
-- **Upload and encoding:** admins upload source video directly to object storage with pre-signed URLs. An FFmpeg worker produces multi-bitrate HLS and reports `READY` or `FAILED`.
+- **Upload and encoding:** admins can upload source video directly to object storage with pre-signed URLs (API + older upload UI). The FFmpeg worker drains process output to a temp log so real encodes no longer stall on a full pipe, keeps the real timeout/exit error if the log cannot be read, and cleans that log up on Windows. Jobs report `READY` or `FAILED`.
+- **Standalone services and outbox:** the outbox auto-configuration registers its entity package alongside each service's own entities, so encoding/video/streaming workers keep their domain entities managed.
 - **Playback:** the viewer's session is authorised from local read models (published state, encoded media, plan limits). The player receives a short-lived manifest URL, resumes from saved progress, and ends the session when it closes.
 - **Delivery:** a Cloudflare Worker validates HMAC tokens, rewrites child playlists, and serves segments from a private R2 bucket. Video bytes never pass through Spring or Vercel.
 - **Personal:** watchlist, Continue Watching, and progress that persists across sessions.
 - **Discovery:** search with genre, rating, and year filters; trending and personalised recommendation rails that fail open; curated collection rails.
-- **Admin:** create, publish, unpublish, and delete titles (delete only when unpublished); upload and retry encoding; platform statistics from each owning service.
-- **Operations:** Prometheus metrics, JSON logs on the hosted profile, correlation IDs, health and readiness probes, and an OpenAPI description.
+- **Admin:** create, publish, unpublish, and delete titles (delete only when unpublished); encoding job list and retry; platform statistics from each owning service.
+- **Operations:** Prometheus metrics, JSON logs on the hosted profile, correlation IDs, health and readiness probes, and an OpenAPI description. Local `.cursor/` is gitignored.
 
 ## Known limitations
 
-- **Live database outbox not verified.** The outbox writes to a per-schema table. Confirm on your Supabase project that rows are published (see the deployment guide).
-- **Playlist tokens are bearer capabilities.** Anyone holding a live token can fetch that title's segments until the child token expires (4 hours by default).
+- **Frontend mock fallbacks.** On many API failures the web app returns seeded mock catalog/search/admin data, and a failed playback session can fall back to a public Mux demo stream. Prefer treating demo mode as intentional UI polish, not proof that the backend answered.
+- **Studio upload dropzone is simulated.** The drag-and-drop control on `/admin/uploads` animates progress with timers and does not call upload-intent / direct storage / complete. Use the real upload API helpers (`createUploadIntent`, `uploadFileDirectToStorage`, `completeUploadIntent`) or restore the previous title-scoped upload form until that UI is rewired.
+- **Live database outbox not verified.** The combined platform writes outbox rows to `public.outbox_events` (not per-domain schemas). Confirm on your Supabase project that rows are published and that the table is not exposed through the Data API without RLS.
+- **Playlist tokens are bearer capabilities.** Anyone holding a live token can fetch that title's segments until the child token expires (4 hours by default). Child playlist tokens can also be refreshed without returning through Streaming-Service.
 - **Plan limits are concurrency only.** Subscription tiers do not yet gate individual titles. Plans are set manually in Supabase `app_metadata`; there is no payment integration.
 - **Concurrency checks are not locked.** Two simultaneous playback requests for one user can both pass the stream limit. Acceptable for a demo; a database lock would fix it.
-- **Load tests have not been run against the deployed stack.** The k6 scripts exist; no capacity figures are claimed.
+- **Load tests have not been run against the deployed stack.** The k6 scripts exist; no capacity figures are claimed. See `tests/load/README.md`.
 - **Testcontainers tests need Docker.** They run in CI; they were not executed on the machine where this README was written.
 - **Admin credit editing is API-only.** The admin UI manages titles and publication but not cast lists.
 - **Cold starts.** The free backend sleeps. A keep-alive workflow reduces this, but GitHub's scheduler can delay pings.
+- **Frontend lint is not configured.** `npm run lint` in `apps/web` prompts to create an ESLint config; CI currently type-checks and builds but does not run lint.
 
 ## Architecture
 
@@ -96,15 +101,17 @@ node --test infra/cloudflare/hls-worker/test/worker.test.mjs
 
 Copy `.env.example` to `.env` and fill in the variables for the services you run. Cloud credentials are never committed.
 
+For authenticated API calls against a real backend you need a working Supabase project URL so the JWKS URI and issuer resolve (`SUPABASE_URL`, optionally `SUPABASE_JWKS_URI` / `SUPABASE_JWT_ISSUER`). The frontend needs `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, and a gateway URL (`NEXT_PUBLIC_GATEWAY_URL` or the rewrite default `http://localhost:8080`).
+
 ## Testing
 
 | Layer | What it covers | Where it runs |
 |---|---|---|
-| Unit | Domain and application rules (playback limits, signing, idempotency, publication rules) | `mvn verify` |
+| Unit | Domain and application rules (playback limits, signing, idempotency, publication rules), JWT decoder/validators, FFmpeg process I/O | `mvn verify` |
 | Controller | Authentication, ownership, and validation at the HTTP boundary (MockMvc) | `mvn verify` |
 | Integration | Migrations and read models on PostgreSQL; duplicate event delivery | CI (Docker) |
 | Worker | Token verification, expiry, tampering, playlist rewriting | `node --test` |
-| End-to-end | Route protection and the sign-in redirect | `npx playwright test` |
+| End-to-end | Route protection and the sign-in redirect (some UI selectors lag the current chrome) | `npx playwright test` |
 | Load | Browse, search, playback authorisation, progress (k6) | `tests/load` (manual) |
 
 ## Documentation
